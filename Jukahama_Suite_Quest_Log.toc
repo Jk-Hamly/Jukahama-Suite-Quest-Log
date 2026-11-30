@@ -1,0 +1,16 @@
+## Interface: 16001
+## Title: Jukahama Suite - Quest Log
+## IconTexture: Interface\Icons\INV_Misc_Gear_01
+## Notes: Replaces the quest log with one window: quests grouped by zone, a map of each quest's location and its details.
+## Version: 0.1.4
+## Dependencies: Jukahama_Suite_Core
+## OptionalDeps: Jukahama_Suite_Map, Questie
+## Group: Jukahama_Suite_Core
+
+QuestLog.lua
+QuestLogData.lua
+QuestLogList.lua
+QuestLogCard.lua
+QuestLogDetails.lua
+QuestLogWindow.lua
+Options.lua

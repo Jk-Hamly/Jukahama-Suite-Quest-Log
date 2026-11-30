@@ -1,0 +1,351 @@
+local addonName, ns = ...
+local Jukahama = Jukahama
+
+local L = Jukahama.L
+local Module = ns.module
+
+local GameTooltip = GameTooltip
+
+-- The quest list down the window's left: a search box, then the zone headings and their quests as
+-- Blizzard's quest log lists them, each quest with its objectives and a box to track it. Rows are
+-- pooled by the scroll list, so only those on show exist.
+local List = {}
+ns.List = List
+
+local scrollBox, searchBox, emptyText, countText
+local selectedQuestID
+
+-- Returns a quest title's colour for the player's level, as Blizzard's list colours it.
+local function GetDifficultyColorFor(questID)
+  return GetDifficultyColor(C_PlayerInfo.GetContentDifficultyQuestForPlayer(questID))
+end
+
+-- Returns how many of a quest's objectives the list shows (those with text).
+local function CountObjectives(entry)
+  local count = 0
+  for _, objective in ipairs(entry.objectives) do
+    if objective.text and objective.text ~= "" then
+      count = count + 1
+    end
+  end
+  return count
+end
+
+-- Returns a row's height: a heading's, or a quest's with a line per objective.
+local function GetRowHeight(_, entry)
+  local metrics = Jukahama.Style.QuestLog
+  if entry.isHeader then
+    return metrics.HEADER_HEIGHT
+  end
+  return metrics.QUEST_HEIGHT + CountObjectives(entry) * metrics.OBJECTIVE_HEIGHT
+    + metrics.QUEST_GAP
+end
+
+-- Shows a quest's tooltip: its state, objectives (or what to do to finish it) and the party's
+-- progress, as Blizzard's quest list shows it.
+local function ShowQuestTooltip(row)
+  local entry = row.entry
+  local questID = entry.questID
+  GameTooltip:SetOwner(row, "ANCHOR_RIGHT")
+  GameTooltip:SetText(entry.title)
+  -- The quest's type (dungeon, daily...) and time left, as Blizzard's quest list adds them.
+  QuestUtil.SetQuestLegendToTooltip(questID, GameTooltip)
+  GameTooltip_CheckAddQuestTimeToTooltip(GameTooltip, questID)
+  if entry.isFailed then
+    GameTooltip:AddLine(L["Failed"], RED_FONT_COLOR.r, RED_FONT_COLOR.g, RED_FONT_COLOR.b)
+  end
+  GameTooltip:AddLine(" ")
+  if entry.isComplete then
+    local completion = GetQuestLogCompletionText(entry.questLogIndex) or L["Ready for turn-in"]
+    GameTooltip:AddLine(completion, 1, 1, 1, true)
+  else
+    local _, objectivesText = GetQuestLogQuestText(entry.questLogIndex)
+    if objectivesText then
+      GameTooltip:AddLine(objectivesText, 1, 1, 1, true)
+    end
+    for _, objective in ipairs(entry.objectives) do
+      if objective.text and objective.text ~= "" then
+        local color = objective.finished and GRAY_FONT_COLOR or HIGHLIGHT_FONT_COLOR
+        GameTooltip:AddLine(L["- %s"]:format(objective.text), color.r, color.g, color.b, true)
+      end
+    end
+    local requiredMoney = C_QuestLog.GetRequiredMoney(questID)
+    if requiredMoney > 0 then
+      GameTooltip:AddLine(L["- %s / %s"]:format(GetMoneyString(math.min(GetMoney(),
+        requiredMoney)), GetMoneyString(requiredMoney)), 1, 1, 1)
+    end
+  end
+  if QuestUtils_GetNumPartyMembersOnQuest(questID) > 0 then
+    GameTooltip:AddLine(" ")
+    GameTooltip:AddLine(L["Party members on this quest:"])
+    GameTooltip:SetQuestPartyProgress(questID, true, true)
+  end
+  GameTooltip:Show()
+end
+
+-- Shows a quest's tooltip when the pointer enters its row.
+local function OnRowEnter(row)
+  if not row.entry.isHeader then
+    ShowQuestTooltip(row)
+    -- Lights the quest's marker up on maps that show Blizzard's markers, as its quest list does.
+    POIButtonHighlightManager:SetHighlight(row.entry.questID)
+  end
+end
+
+-- Hides the row's tooltip.
+local function OnRowLeave(row)
+  if GameTooltip:IsOwned(row) then
+    GameTooltip:Hide()
+  end
+  POIButtonHighlightManager:ClearHighlight()
+end
+
+-- Plays Blizzard's check box sound: on as something is picked or ticked, off as it is unticked.
+local function PlayClick(isOn)
+  local sounds = Jukahama.Style.ClickSounds
+  C_Sound.PlaySound(isOn and sounds.ON or sounds.OFF)
+end
+
+-- Tracks or stops tracking a quest, with the check box sound for the way it goes.
+local function ToggleTracking(questID)
+  PlayClick(not QuestUtils_IsQuestWatched(questID))
+  QuestMapQuestOptions_TrackQuest(questID)
+end
+
+-- Opens a quest's menu: track, focus, share and abandon, as Blizzard's quest list menu.
+local function OpenQuestMenu(row, questID)
+  MenuUtil.CreateContextMenu(row, function(_, root)
+    local isWatched = QuestUtils_IsQuestWatched(questID)
+    if not isWatched or QuestUtil.CanRemoveQuestWatch() then
+      root:CreateButton(isWatched and L["Untrack"] or L["Track"], function()
+        QuestMapQuestOptions_TrackQuest(questID)
+      end)
+    end
+    if C_SuperTrack.GetSuperTrackedQuestID() ~= questID then
+      root:CreateButton(L["Focus"], function()
+        C_SuperTrack.SetSuperTrackedQuestID(questID)
+      end)
+    else
+      root:CreateButton(L["Unfocus"], function()
+        C_SuperTrack.SetSuperTrackedQuestID(0)
+      end)
+    end
+    local share = root:CreateButton(L["Share"], function()
+      QuestMapQuestOptions_ShareQuest(questID)
+    end)
+    share:SetEnabled(C_QuestLog.IsPushableQuest(questID) and IsInGroup())
+    if C_QuestLog.CanAbandonQuest(questID) then
+      root:CreateButton(L["Abandon"], function()
+        QuestMapQuestOptions_AbandonQuest(questID)
+      end)
+    end
+  end)
+end
+
+-- Opens a heading's menu: track or untrack all its quests, and collapse or expand every heading.
+local function OpenHeadingMenu(row, questLogIndex)
+  MenuUtil.CreateContextMenu(row, function(_, root)
+    root:CreateButton(L["Track all"], function()
+      ns.Data:SetHeaderTracked(questLogIndex, true)
+    end)
+    if QuestUtil.CanRemoveQuestWatch() then
+      root:CreateButton(L["Untrack all"], function()
+        ns.Data:SetHeaderTracked(questLogIndex, false)
+      end)
+    end
+    root:CreateDivider()
+    root:CreateButton(L["Collapse all"], function()
+      ns.Data:SetAllHeadersCollapsed(true)
+    end)
+    root:CreateButton(L["Expand all"], function()
+      ns.Data:SetAllHeadersCollapsed(false)
+    end)
+  end)
+end
+
+-- A click on a row. Headings open, close, or (right) offer to track all. Quests: a link into an
+-- open chat line, Blizzard's quest watch click (Shift by default) tracks or untracks, right opens
+-- the menu, left shows the quest's details.
+local function OnRowClick(row, mouseButton)
+  local entry = row.entry
+  if entry.isHeader then
+    if mouseButton == "RightButton" then
+      OpenHeadingMenu(row, entry.questLogIndex)
+    else
+      PlayClick(true)
+      ns.Data:ToggleHeader(entry)
+    end
+    return
+  end
+  if ChatFrameUtil.TryInsertQuestLinkForQuestID(entry.questID) then
+    return
+  end
+  if mouseButton == "LeftButton" and IsModifiedClick("QUESTWATCHTOGGLE") then
+    ToggleTracking(entry.questID)
+  elseif mouseButton == "RightButton" then
+    OpenQuestMenu(row, entry.questID)
+  else
+    PlayClick(true)
+    Module:SelectQuest(entry.questID)
+  end
+end
+
+-- Builds a row's parts the first time the list uses it.
+local function BuildRow(row)
+  local Style = Jukahama.Style
+  local metrics = Style.QuestLog
+  row:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+  row:SetScript("OnClick", OnRowClick)
+  row:SetScript("OnEnter", OnRowEnter)
+  row:SetScript("OnLeave", OnRowLeave)
+  Style:SetUpRowHighlight(row)
+
+  row.collapseIcon = row:CreateTexture(nil, "ARTWORK")
+  row.collapseIcon:SetSize(metrics.ICON_SIZE, metrics.ICON_SIZE)
+  row.collapseIcon:SetPoint("TOPLEFT", 0, -(metrics.HEADER_HEIGHT - metrics.ICON_SIZE) / 2)
+
+  row.title = Style:CreateText(row, "BODY")
+  row.title:SetWordWrap(false)
+
+  -- Blizzard's focused-quest badge, in the indent before the focused quest's title.
+  row.focusIcon = row:CreateTexture(nil, "ARTWORK")
+  row.focusIcon:SetAtlas(Style.Atlases.QUEST_FOCUS)
+  row.focusIcon:SetSize(metrics.ICON_SIZE, metrics.ICON_SIZE)
+  row.focusIcon:SetPoint("TOPLEFT", 0, -(metrics.QUEST_HEIGHT - metrics.ICON_SIZE) / 2)
+
+  row.objectives = {}
+end
+
+-- Returns a row's objective line number i, made when first needed.
+local function GetObjectiveLine(row, i)
+  local line = row.objectives[i]
+  if not line then
+    local Style = Jukahama.Style
+    local metrics = Style.QuestLog
+    line = Style:CreateText(row, "SMALL")
+    line:SetWordWrap(false)
+    line:SetPoint("TOPLEFT", metrics.QUEST_INDENT * 2,
+      -(metrics.QUEST_HEIGHT + (i - 1) * metrics.OBJECTIVE_HEIGHT))
+    line:SetPoint("RIGHT")
+    row.objectives[i] = line
+  end
+  return line
+end
+
+-- Fills a pooled row for an entry: a heading or a quest with its objectives.
+local function InitRow(row, entry)
+  if not row.title then
+    BuildRow(row)
+  end
+  local Style = Jukahama.Style
+  local metrics = Style.QuestLog
+  row.entry = entry
+  row.title:ClearAllPoints()
+  local shownLines = 0
+  if entry.isHeader then
+    row.collapseIcon:SetAtlas(entry.isCollapsed and Style.Atlases.QUEST_EXPAND
+      or Style.Atlases.QUEST_COLLAPSE)
+    row.collapseIcon:Show()
+    row.title:SetFontObject(Style.Fonts.HEADER)
+    row.title:SetPoint("LEFT", row.collapseIcon, "RIGHT", Style.Layout.SPACING, 0)
+    row.title:SetPoint("RIGHT")
+    -- How many quests the zone holds, shown open or closed.
+    row.title:SetText(L["%s (%d)"]:format(entry.title, entry.numQuests))
+    -- Rows are reused: a former quest row would keep its difficulty colour.
+    row.title:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
+    row.focusIcon:Hide()
+  else
+    row.collapseIcon:Hide()
+    row.title:SetFontObject(Style.Fonts.BODY)
+    row.title:SetPoint("TOPLEFT", metrics.QUEST_INDENT, 0)
+    row.title:SetPoint("RIGHT")
+    row.title:SetHeight(metrics.QUEST_HEIGHT)
+    -- With Blizzard's quest type icons (daily, dungeon, important...), as its quest list shows.
+    local text = QuestUtils_DecorateQuestText(entry.questID, entry.title)
+    -- The quest's level first, as on Classic's quest log; the title's colour says how it compares.
+    if entry.level and entry.level > 0 then
+      text = L["[%d] %s"]:format(entry.level, text)
+    end
+    if entry.isFailed then
+      text = L["%s (Failed)"]:format(text)
+    elseif entry.isComplete then
+      text = L["%s (Complete)"]:format(text)
+    end
+    row.title:SetText(text)
+    local color = GetDifficultyColorFor(entry.questID)
+    row.title:SetTextColor(color.r, color.g, color.b)
+    row.focusIcon:SetShown(entry.isFocused)
+    for _, objective in ipairs(entry.objectives) do
+      if objective.text and objective.text ~= "" then
+        shownLines = shownLines + 1
+        local line = GetObjectiveLine(row, shownLines)
+        line:SetText(objective.text)
+        local lineColor = objective.finished and GRAY_FONT_COLOR or HIGHLIGHT_FONT_COLOR
+        line:SetTextColor(lineColor.r, lineColor.g, lineColor.b)
+        line:Show()
+      end
+    end
+  end
+  for i = shownLines + 1, #row.objectives do
+    row.objectives[i]:Hide()
+  end
+  Style:SetRowSelected(row, not entry.isHeader and entry.questID == selectedQuestID)
+end
+
+-- A change to the search text searches the log (typing, or the box's clear button).
+local function OnSearchChanged(box)
+  ns.Data:SetSearch(box:GetText())
+  Module:QueueRefresh()
+end
+
+-- Creates the list in parent: a search box at the top with the quest count right of it, and the
+-- scrolling list under them.
+function List:Create(parent)
+  local Style = Jukahama.Style
+  countText = Style:CreateText(parent, "BODY")
+  countText:SetPoint("RIGHT", parent, "TOPRIGHT", 0, -Style.Toolbar.SEARCH_HEIGHT / 2)
+  countText:SetJustifyH("RIGHT")
+  -- The box ends where the count begins, so it narrows as the count's text widens.
+  searchBox = Style:CreateSearchBox(parent)
+  searchBox:SetPoint("TOPLEFT", Style.Toolbar.SEARCH_INSET, 0)
+  searchBox:SetPoint("RIGHT", countText, "LEFT", -Style.Layout.SPACING, 0)
+  searchBox.Instructions:SetText(L["Search quests"])
+  searchBox:HookScript("OnTextChanged", OnSearchChanged)
+
+  local view
+  scrollBox, view = Style:CreateScrollList(parent)
+  scrollBox:SetPoint("TOPLEFT", searchBox, "BOTTOMLEFT", -Style.Toolbar.SEARCH_INSET,
+    -Style.Layout.SPACING)
+  scrollBox:SetPoint("BOTTOMRIGHT", -Style.Layout.SCROLLBAR_GAP, 0)
+  view:SetElementExtentCalculator(GetRowHeight)
+  view:SetElementInitializer("Button", InitRow)
+
+  -- Said in place of the list when it has nothing to show.
+  emptyText = Style:CreateText(parent, "MUTED")
+  emptyText:SetPoint("TOPLEFT", scrollBox, "TOPLEFT", Style.Layout.SPACING, -Style.Layout.SPACING)
+  emptyText:SetPoint("RIGHT", scrollBox)
+  emptyText:Hide()
+end
+
+-- Shows how many quests are in the log, out of how many it holds.
+function List:SetQuestCount(numQuests, maxQuests)
+  countText:SetText(L["Quests: %d/%d"]:format(numQuests, maxQuests))
+end
+
+-- Lists entries (from Data:Collect), marking the selected quest; keeps the scroll position.
+function List:SetEntries(entries, questID)
+  selectedQuestID = questID
+  Jukahama.Style:SetListEntries(scrollBox, entries)
+  if #entries == 0 then
+    emptyText:SetText(ns.Data:IsSearching() and L["No quests match your search."]
+      or L["You have no quests."])
+  end
+  emptyText:SetShown(#entries == 0)
+end
+
+-- Scrolls the list just enough to show a quest's row.
+function List:ScrollToQuest(questID)
+  scrollBox:ScrollToNearestByPredicate(function(elementData)
+    return elementData.questID == questID
+  end, 0, true)
+end
