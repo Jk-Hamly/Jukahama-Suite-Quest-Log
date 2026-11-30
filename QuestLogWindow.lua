@@ -6,7 +6,13 @@ local Module = ns.module
 
 -- The quest log window: the quest list on the left, the selected quest's details on the right.
 -- A quest's actions (track, focus, share, abandon) are on its right-click menu in the list.
+-- The list and details are one pair of panes, shown either here or in the quest log docked beside
+-- the map (QuestLogMapPanel.lua): Blizzard's quest text (QuestInfo) can be drawn in one place
+-- only, so opening one closes the other.
 local window
+local listPane, detailsPane
+-- How many of the window and the map panel show, while the log follows the game's quest events.
+local viewers = 0
 local selectedQuestID
 -- A quest chosen from outside the list (the tracker, a link), whose row the list scrolls to.
 local scrollToQuestID
@@ -50,10 +56,15 @@ local function UpdatePortrait()
   end
 end
 
+-- True while the log shows, in its window or beside the map.
+local function IsLogShown()
+  return (window ~= nil and window:IsShown()) or ns.MapPanel:IsShown()
+end
+
 -- Rebuilds the list and the details from the quest log.
 local function Refresh()
   isRefreshQueued = false
-  if not window:IsShown() then
+  if not IsLogShown() then
     return
   end
   local entries = ns.Data:Collect()
@@ -64,22 +75,100 @@ local function Refresh()
     scrollToQuestID = nil
   end
   ns.Details:ShowQuest(selectedQuestID)
-  UpdatePortrait()
+  if window and window:IsShown() then
+    UpdatePortrait()
+  end
   ns.List:SetQuestCount(ns.Data:GetQuestCount())
+end
+
+-- Refreshes now (the map panel's first update fills it, as the window's does).
+function Module:RefreshNow()
+  Refresh()
 end
 
 -- Refreshes once on the next frame, however many changes arrive in this one.
 function Module:QueueRefresh()
-  if not isRefreshQueued and window and window:IsShown() then
+  if not isRefreshQueued and IsLogShown() then
     isRefreshQueued = true
     C_Timer.After(0, Refresh)
   end
 end
 
--- Shows a quest's details.
+-- Shows a quest's details (beside the map, in place of the list); returns true when that turned
+-- the page there (with its sound).
 function Module:SelectQuest(questID)
   selectedQuestID = questID
   self:QueueRefresh()
+  return ns.MapPanel:ShowDetails()
+end
+
+-- Follows the quest log's events while the window or the map panel shows (each calls this as it
+-- shows, and StopFollowing as it hides).
+function Module:StartFollowing()
+  viewers = viewers + 1
+  if viewers == 1 then
+    for _, event in ipairs(WINDOW_EVENTS) do
+      self:RegisterEvent(event, "QueueRefresh")
+    end
+    self:RegisterEvent("ZONE_CHANGED_NEW_AREA", "OnZoneChanged")
+  end
+end
+
+function Module:StopFollowing()
+  viewers = viewers - 1
+  if viewers == 0 then
+    for _, event in ipairs(WINDOW_EVENTS) do
+      self:UnregisterEvent(event)
+    end
+    self:UnregisterEvent("ZONE_CHANGED_NEW_AREA")
+  end
+end
+
+-- Shows only the player's zone's quests: every zone heading collapsed but the one the player is
+-- in (as the log opens, in its window or beside the map, and as the player enters a new zone).
+function Module:CollapseToPlayerZone()
+  ns.Data:CollapseToZone(GetRealZoneText())
+end
+
+-- The player entered a new zone while the log shows: its quests open, the others close.
+function Module:OnZoneChanged()
+  self:CollapseToPlayerZone()
+  self:QueueRefresh()
+end
+
+-- Returns the list's and the details' panes, made the first time in parent.
+function Module:GetPanes(parent)
+  if not listPane then
+    listPane = CreateFrame("Frame", nil, parent)
+    ns.List:Create(listPane)
+    detailsPane = CreateFrame("Frame", nil, parent)
+    ns.Details:Create(detailsPane)
+  end
+  return listPane, detailsPane
+end
+
+-- Puts the list and details in the window, side by side, the card above the details.
+local function PlacePanesInWindow()
+  local Style = Jukahama.Style
+  Module:GetPanes(window.content)
+  listPane:SetParent(window.content)
+  listPane:ClearAllPoints()
+  listPane:SetPoint("TOPLEFT")
+  listPane:SetPoint("BOTTOMLEFT")
+  listPane:SetWidth(Style.QuestLog.LIST_WIDTH)
+  listPane:Show()
+  detailsPane:SetParent(window.content)
+  detailsPane:ClearAllPoints()
+  detailsPane:SetPoint("TOPLEFT", listPane, "TOPRIGHT", Style.Window.PADDING, 0)
+  detailsPane:SetPoint("BOTTOMRIGHT")
+  detailsPane:Show()
+  ns.Details:SetOnPage(false)
+  ns.List:SetInk(false)
+end
+
+-- Makes questID the quest shown next, its row scrolled to.
+function Module:SetQuestToShow(questID)
+  selectedQuestID, scrollToQuestID = questID, questID
 end
 
 -- Fills the window on its first update after opening: still before that frame is drawn, so it
@@ -87,24 +176,24 @@ end
 local function FinishOpening()
   window:SetScript("OnUpdate", nil)
   local start = debugprofilestop()
+  Module:CollapseToPlayerZone()
   Refresh()
   Jukahama:Debug(("Quest Log: finished opening on its first update in %.1f ms"):format(
     debugprofilestop() - start))
 end
 
--- Follows the quest log while the window is open, and fills it on its first update.
+-- Takes the list and details from the map panel (closing it), follows the quest log while the
+-- window is open, and fills it on its first update.
 local function OnWindowShow()
-  for _, event in ipairs(WINDOW_EVENTS) do
-    Module:RegisterEvent(event, "QueueRefresh")
-  end
+  ns.MapPanel:Close()
+  PlacePanesInWindow()
+  Module:StartFollowing()
   window:SetScript("OnUpdate", FinishOpening)
 end
 
 -- Stops following the quest log while the window is closed.
 local function OnWindowHide()
-  for _, event in ipairs(WINDOW_EVENTS) do
-    Module:UnregisterEvent(event)
-  end
+  Module:StopFollowing()
   QuestFrame_HideQuestPortrait(window)
 end
 
@@ -116,17 +205,6 @@ local function CreateQuestLogWindow()
   window:SetResizeBounds(metrics.MIN_WIDTH, metrics.MIN_HEIGHT, Style.Window.MAX_WIDTH,
     Style.Window.MAX_HEIGHT)
   Module.window = window
-
-  local listPane = CreateFrame("Frame", nil, window.content)
-  listPane:SetPoint("TOPLEFT")
-  listPane:SetPoint("BOTTOMLEFT")
-  listPane:SetWidth(metrics.LIST_WIDTH)
-  ns.List:Create(listPane)
-
-  local detailsPane = CreateFrame("Frame", nil, window.content)
-  detailsPane:SetPoint("TOPLEFT", listPane, "TOPRIGHT", Style.Window.PADDING, 0)
-  detailsPane:SetPoint("BOTTOMRIGHT")
-  ns.Details:Create(detailsPane)
 
   Jukahama.Movers:Register(window, Module.db.layout)
   Jukahama.Movers:AttachDragHandle(window, window.titleBar)
@@ -141,8 +219,15 @@ local function CreateQuestLogWindow()
   table.insert(UISpecialFrames, window:GetName())
 end
 
--- Opens the quest log, on questID's details if given, building it the first time.
+-- Opens the quest log, on questID's details if given, building it the first time; beside the
+-- map instead while the map is open.
 function Module:OpenWindow(questID)
+  -- With the map open, the quest log opens beside it instead.
+  local map = self:GetShownMap()
+  if map then
+    self:OpenMapPanel(map, questID)
+    return
+  end
   local start = debugprofilestop()
   local isFirst = not window
   if isFirst then

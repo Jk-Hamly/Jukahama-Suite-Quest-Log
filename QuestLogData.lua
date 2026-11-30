@@ -182,6 +182,25 @@ function Data:SetAllHeadersCollapsed(isCollapsed)
   end
 end
 
+-- Collapses every heading but zoneName's, which opens. Left alone while searching (a search
+-- opens every heading).
+function Data:CollapseToZone(zoneName)
+  if savedHeaderStates then
+    return
+  end
+  for index = 1, C_QuestLog.GetNumQuestLogEntries() do
+    local info = C_QuestLog.GetInfo(index)
+    if info and info.isHeader then
+      local isHere = info.title == zoneName
+      if isHere and info.isCollapsed then
+        ExpandQuestHeader(index)
+      elseif not isHere and not info.isCollapsed then
+        CollapseQuestHeader(index)
+      end
+    end
+  end
+end
+
 -- Tracks or stops tracking every quest under a heading, as Blizzard's heading menu does.
 function Data:SetHeaderTracked(headingIndex, isTracked)
   for index = headingIndex + 1, C_QuestLog.GetNumQuestLogEntries() do

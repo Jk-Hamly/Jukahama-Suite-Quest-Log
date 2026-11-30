@@ -14,10 +14,19 @@ ns.List = List
 
 local scrollBox, searchBox, emptyText, countText
 local selectedQuestID
+-- True while the list sits on a page (beside the map): headings, objectives and the count in the
+-- spellbook's dark ink instead of the colours made for dark panels.
+local isInk = false
 
 -- Returns a quest title's colour for the player's level, as Blizzard's list colours it.
 local function GetDifficultyColorFor(questID)
   return GetDifficultyColor(C_PlayerInfo.GetContentDifficultyQuestForPlayer(questID))
+end
+
+-- Writes text in the page's near-black ink, without the shadow that blurs it on parchment.
+local function Ink(text)
+  text:SetTextColor(unpack(Jukahama.Style.QuestLog.INK_COLOR))
+  text:SetShadowOffset(0, 0)
 end
 
 -- Returns how many of a quest's objectives the list shows (those with text).
@@ -185,8 +194,10 @@ local function OnRowClick(row, mouseButton)
   elseif mouseButton == "RightButton" then
     OpenQuestMenu(row, entry.questID)
   else
-    PlayClick(true)
-    Module:SelectQuest(entry.questID)
+    -- Beside the map the page turns to the quest, with its own sound.
+    if not Module:SelectQuest(entry.questID) then
+      PlayClick(true)
+    end
   end
 end
 
@@ -252,7 +263,11 @@ local function InitRow(row, entry)
     -- How many quests the zone holds, shown open or closed.
     row.title:SetText(L["%s (%d)"]:format(entry.title, entry.numQuests))
     -- Rows are reused: a former quest row would keep its difficulty colour.
-    row.title:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
+    if isInk then
+      Ink(row.title)
+    else
+      row.title:SetTextColor(NORMAL_FONT_COLOR:GetRGB())
+    end
     row.focusIcon:Hide()
   else
     row.collapseIcon:Hide()
@@ -262,9 +277,17 @@ local function InitRow(row, entry)
     row.title:SetHeight(metrics.QUEST_HEIGHT)
     -- With Blizzard's quest type icons (daily, dungeon, important...), as its quest list shows.
     local text = QuestUtils_DecorateQuestText(entry.questID, entry.title)
-    -- The quest's level first, as on Classic's quest log; the title's colour says how it compares.
+    -- The quest's level first, as on Classic's quest log; the title's colour says how it compares
+    -- (on a page, where the title is in ink, the level tag's alone).
+    local color = GetDifficultyColorFor(entry.questID)
     if entry.level and entry.level > 0 then
-      text = L["[%d] %s"]:format(entry.level, text)
+      local tag = L["[%d]"]:format(entry.level)
+      if isInk then
+        local shade = metrics.INK_DIFFICULTY_SHADE * 255
+        tag = ("|cff%02x%02x%02x%s|r"):format(math.floor(color.r * shade),
+          math.floor(color.g * shade), math.floor(color.b * shade), tag)
+      end
+      text = L["%s %s"]:format(tag, text)
     end
     if entry.isFailed then
       text = L["%s (Failed)"]:format(text)
@@ -272,16 +295,28 @@ local function InitRow(row, entry)
       text = L["%s (Complete)"]:format(text)
     end
     row.title:SetText(text)
-    local color = GetDifficultyColorFor(entry.questID)
-    row.title:SetTextColor(color.r, color.g, color.b)
+    if isInk then
+      Ink(row.title)
+    else
+      row.title:SetTextColor(color.r, color.g, color.b)
+    end
     row.focusIcon:SetShown(entry.isFocused)
     for _, objective in ipairs(entry.objectives) do
       if objective.text and objective.text ~= "" then
         shownLines = shownLines + 1
         local line = GetObjectiveLine(row, shownLines)
         line:SetText(objective.text)
-        local lineColor = objective.finished and GRAY_FONT_COLOR or HIGHLIGHT_FONT_COLOR
-        line:SetTextColor(lineColor.r, lineColor.g, lineColor.b)
+        if isInk then
+          Ink(line)
+          -- A finished objective fades on the page, as it greys on a dark panel.
+          line:SetAlpha(objective.finished and Style.Spellbook.INACTIVE_ALPHA or 1)
+        else
+          -- Its own font again: no ink, its shadow back.
+          line:SetFontObject(Style.Fonts.SMALL)
+          line:SetAlpha(1)
+          local lineColor = objective.finished and GRAY_FONT_COLOR or HIGHLIGHT_FONT_COLOR
+          line:SetTextColor(lineColor.r, lineColor.g, lineColor.b)
+        end
         line:Show()
       end
     end
@@ -348,4 +383,15 @@ function List:ScrollToQuest(questID)
   scrollBox:ScrollToNearestByPredicate(function(elementData)
     return elementData.questID == questID
   end, 0, true)
+end
+
+-- Writes the list in the spellbook's ink (isOn, on a page) or in its usual colours; rows take it
+-- as the list is next filled.
+function List:SetInk(isOn)
+  isInk = isOn
+  if isOn then
+    Ink(countText)
+  else
+    countText:SetFontObject(Jukahama.Style.Fonts.BODY)
+  end
 end

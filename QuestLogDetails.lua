@@ -9,10 +9,13 @@ local Jukahama = Jukahama
 local Details = {}
 ns.Details = Details
 
-local frame, card, box, page, scrollFrame, scrollChild
+local frame, card, box, border, page, scrollFrame, scrollChild
 -- Blizzard's quest log template, with the text as wide as this pane.
 local template
 local shownQuestID
+-- True while the details sit on a page (beside the map): no location card (the map beside them
+-- shows the place), and no frame or parchment of their own, the text on the page itself.
+local isOnPage = false
 
 -- Sizes the scrolling area to the quest's details; QuestInfo ends every page with its spacer.
 local function FitScrollChild()
@@ -48,7 +51,7 @@ function Details:Create(parent)
 
   -- The parchment's frame: the same border as the card, the page set inside it as the card's map.
   box = CreateFrame("Frame", nil, frame)
-  local border = CreateFrame("Frame", nil, box, Style.Templates.FLOATING_PANEL)
+  border = CreateFrame("Frame", nil, box, Style.Templates.FLOATING_PANEL)
   border:SetAllPoints()
   page = CreateFrame("Frame", nil, box)
   -- Over the border's dark background, inside its edge.
@@ -84,7 +87,14 @@ function Details:ShowQuest(questID)
     return
   end
   box:Show()
-  AnchorBox(ns.Card:ShowQuest(questID))
+  if not isOnPage then
+    AnchorBox(ns.Card:ShowQuest(questID))
+  else
+    if card then
+      card:Hide()
+    end
+    AnchorBox(false)
+  end
   -- QuestInfo shows the log's selected quest.
   C_QuestLog.SetSelectedQuest(questID)
   -- Before the window's first layout the pane has no width yet: Blizzard's own width until then.
@@ -101,4 +111,12 @@ function Details:ShowQuest(questID)
     shownQuestID = questID
     scrollFrame:SetVerticalScroll(0)
   end
+end
+
+-- Sets the details on a page (isOn: beside the map) or in their own framed parchment with the
+-- location card (the quest log window); the card follows from the next quest shown.
+function Details:SetOnPage(isOn)
+  isOnPage = isOn
+  border:SetShown(not isOn)
+  page.parchment:SetShown(not isOn)
 end

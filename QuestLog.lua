@@ -24,9 +24,12 @@ ns.module = Module
 local BLIZZARD_MAP_ADDON = "Blizzard_WorldMap"
 local QUEST_LOG_BINDING = "TOGGLEQUESTLOG"
 
--- Opens or closes the quest log.
+-- Opens or closes the quest log: beside the map while the map is open, else its window.
 function Module:ToggleWindow()
-  if self.window and self.window:IsShown() then
+  local map = self:GetShownMap()
+  if map then
+    self:ToggleMapPanel(map)
+  elseif self.window and self.window:IsShown() then
     self.window:Hide()
   else
     self:OpenWindow()
@@ -85,7 +88,7 @@ end
 
 -- Registers this module's options page.
 function Module:OnInitialize()
-  -- Always on, with no switch (CLAUDE.md section 7 exception): this undoes one set before.
+  -- Always on, with no switch (CLAUDE.md section 7): this undoes one set before.
   self.db.enabled = true
   self:RegisterOptionsPage()
 end
