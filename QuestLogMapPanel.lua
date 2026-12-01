@@ -19,18 +19,23 @@ local MapPanel = {}
 ns.MapPanel = MapPanel
 
 local panel, content, backButton
+-- The page's heading line, under which the back button and the list or details sit.
+local headingLine
 -- Which pane shows: "list" or "details".
 local view = "list"
 
--- Shows the list or the details, and the back button with the details: the details start under
--- the back button's bar, the list (its search at the top) right at the top of the page.
+-- Shows the list or the details, and the back button with the details: under the page's
+-- heading, the details below the back button's bar, the list (its search at the top) right
+-- under the heading.
 local function ShowView()
   local listPane, detailsPane = Module:GetPanes(content)
   local isDetails = view == "details"
   listPane:SetShown(not isDetails)
   detailsPane:SetShown(isDetails)
   backButton:SetShown(isDetails)
-  content:SetPoint("TOPLEFT", 0, isDetails and -Jukahama.Style.QuestLog.MAP_PANEL_BAR_HEIGHT or 0)
+  local gap = Jukahama.Style.Spellbook.HEADING_GAP
+  content:SetPoint("TOPLEFT", headingLine, "BOTTOMLEFT", 0,
+    -gap - (isDetails and Jukahama.Style.QuestLog.MAP_PANEL_BAR_HEIGHT or 0))
 end
 
 -- Moves the list and details into the panel, each filling it, the details on the page itself.
@@ -75,8 +80,8 @@ local function OnPanelHide()
 end
 
 -- Builds the panel the first time, hidden: a spellbook page with its close button in the
--- page's margin, a bar across the top of its writing (the back button) and the list or details
--- under it.
+-- page's margin, the page's heading (Quest Log), a bar under it (the back button) and the list
+-- or details under that.
 local function CreatePanel()
   local Style = Jukahama.Style
   local metrics = Style.QuestLog
@@ -86,16 +91,18 @@ local function CreatePanel()
   panel:EnableMouse(true)
   panel:Hide()
   local area = Style:CreateSpellbookPage(panel)
+  local _
+  _, headingLine = Style:AddSpellbookHeading(area, L["Quest Log"])
   -- Blizzard's buttons play their own sounds; the close button hides the panel (its parent).
   local close = CreateFrame("Button", nil, panel, Style.Templates.CLOSE_BUTTON)
   close:SetPoint("TOPRIGHT", metrics.MAP_PANEL_CLOSE_OFFSET[1], metrics.MAP_PANEL_CLOSE_OFFSET[2])
   backButton = CreateFrame("Button", nil, area, Style.Templates.BUTTON)
   backButton:SetSize(metrics.BACK_BUTTON_WIDTH, Style.Toolbar.SEARCH_HEIGHT)
-  backButton:SetPoint("TOPLEFT")
+  backButton:SetPoint("TOPLEFT", headingLine, "BOTTOMLEFT", 0, -Style.Spellbook.HEADING_GAP)
   backButton:SetText(L["Back"])
   backButton:SetScript("OnClick", OnBackClick)
   content = CreateFrame("Frame", nil, area)
-  content:SetPoint("TOPLEFT")
+  content:SetPoint("TOPLEFT", headingLine, "BOTTOMLEFT", 0, -Style.Spellbook.HEADING_GAP)
   content:SetPoint("BOTTOMRIGHT")
   panel:SetScript("OnShow", OnPanelShow)
   panel:SetScript("OnHide", OnPanelHide)
